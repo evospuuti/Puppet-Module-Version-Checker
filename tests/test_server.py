@@ -1712,3 +1712,87 @@ def test_puppet_page_has_capped_stat(client):
     html = client.get('/puppet.html').data
     assert b'id="cappedCount"' in html
     assert b'Gedeckelt' in html
+
+
+# ============================================================================
+# UNIT TESTS - Build-Suffix (dsc-Module)
+# ============================================================================
+
+DSC_RELEASES = ['1.4.0-0-9', '1.4.0-0-8', '1.4.0-0-13', '1.4.0-0-10',
+                '1.4.0-0-1', '1.3.0-0-3']
+
+
+def test_build_key_compares_suffix_numerically():
+    """Build 13 liegt über Build 9, die Hauptversion zählt zuerst."""
+    assert server._build_key('1.4.0-0-13') > server._build_key('1.4.0-0-9')
+    assert server._build_key('1.5.0-0-0') > server._build_key('1.4.0-0-13')
+    assert server._build_key('1.4.0-0-13') > server._build_key('1.4.0')
+
+
+def test_fetch_single_module_build_suffix_uses_release_list():
+    """Die Forge meldet '-0-9' als neueste Release, obwohl '-0-13' existiert:
+    die Release-Liste entscheidet."""
+    get, calls = _forge_get('1.4.0-0-9', DSC_RELEASES)
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('dsc-auditpolicydsc', '1.4.0-0-9')
+
+    assert result['forgeVersion'] == '1.4.0-0-13'
+    assert result['status'] == 'outdated'
+    assert calls == [server._FORGE_RELEASES_URL,
+                     server._FORGE_MODULES_URL + 'dsc-auditpolicydsc']
+
+
+def test_fetch_single_module_build_suffix_current():
+    """Neueste Build installiert: current."""
+    get, _ = _forge_get('1.4.0-0-9', DSC_RELEASES)
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('dsc-auditpolicydsc', '1.4.0-0-13')
+
+    assert result['forgeVersion'] == '1.4.0-0-13'
+    assert result['status'] == 'current'
+
+
+def test_fetch_single_module_build_suffix_ignores_deleted_and_prereleases():
+    """Zurückgezogene Releases und echte Prereleases zählen nicht."""
+    releases = DSC_RELEASES + [{'version': '1.4.0-0-14', 'deleted_at': '2026-01-01'},
+                               '1.5.0-rc1']
+    get, _ = _forge_get('1.4.0-0-9', releases)
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('dsc-auditpolicydsc', '1.4.0-0-9')
+
+    assert result['forgeVersion'] == '1.4.0-0-13'
+
+
+def test_fetch_single_module_build_suffix_release_list_error_keeps_forge_version():
+    """Ohne Release-Liste bleibt die Angabe der Forge, kein Fehlerstatus."""
+    get, _ = _forge_get('1.4.0-0-9', releases_status=500)
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('dsc-auditpolicydsc', '1.4.0-0-9')
+
+    assert result['forgeVersion'] == '1.4.0-0-9'
+    assert result['status'] == 'current'
+    assert 'error' not in result
+
+
+def test_fetch_single_module_plain_and_prerelease_versions_need_no_release_list():
+    """Nur ein rein numerisches Suffix löst die zweite Abfrage aus."""
+    for latest in ('10.2.0', '2.0.0-rc1'):
+        get, calls = _forge_get(latest)
+        with patch.object(server.requests.Session, 'get', side_effect=get):
+            result = server._fetch_single_module('puppetlabs-stdlib', '9.7.0')
+
+        assert result['forgeVersion'] == latest
+        assert calls == [server._FORGE_RELEASES_URL], latest
+
+
+def test_fetch_single_module_build_suffix_with_cap_fetches_release_list_once():
+    """Build-Suffix und Deckelung teilen sich eine Release-Liste."""
+    cap = {'constraint': '< 1.4.0', 'constrainedBy': ['x'], 'note': 'n'}
+    get, calls = _forge_get('1.4.0-0-9', DSC_RELEASES)
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('dsc-auditpolicydsc', '1.3.0-0-3', cap)
+
+    assert result['forgeVersion'] == '1.4.0-0-13'
+    assert result['allowedVersion'] == '1.3.0-0-3'
+    assert result['status'] == 'capped'
+    assert len(calls) == 2
