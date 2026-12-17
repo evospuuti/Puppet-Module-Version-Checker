@@ -164,6 +164,27 @@ def _version_key(text):
     return tuple(parts + [0] * (4 - len(parts)))
 
 
+# dsc-Module zählen Builds als numerisches Suffix ('1.4.0-0-13'). Die Forge
+# vergleicht das als SemVer-Prerelease zeichenweise, '-0-9' liegt dort über
+# '-0-13': sort_by=version und current_release liefern eine alte Build.
+_BUILD_VERSION_RE = re.compile(r'\d+(?:\.\d+)*(?:-\d+)+')
+_NUMERIC_VERSION_RE = re.compile(r'\d+(?:\.\d+)*(?:-\d+)*')
+
+
+def _build_key(text):
+    """'1.4.0-0-13' -> (1, 4, 0, 0, 13): Version samt Build-Suffix numerisch."""
+    return tuple(int(p) for p in re.findall(r'\d+', text))
+
+
+def _newest_build(versions, forge_version):
+    """Neueste Release bei numerisch verglichenem Build-Suffix.
+
+    Ohne Release-Liste (Fehler) bleibt es bei der Angabe der Forge.
+    """
+    numeric = [v for v in versions or [] if _NUMERIC_VERSION_RE.fullmatch(v)]
+    return max(numeric + [forge_version], key=_build_key)
+
+
 def _parse_constraint(text):
     """Versionsbereich in Puppet-Schreibweise auswerten.
 
@@ -276,12 +297,12 @@ def _forge_result(module_name, installed_version, cap=None):
     return result
 
 
-def _highest_allowed_version(session, module_name, clauses):
-    """Höchste Forge-Release innerhalb der Deckelung (z.B. 1.2.4 bei < 2.0.0).
+def _release_versions(session, module_name):
+    """Alle nicht zurückgezogenen Release-Versionen eines Moduls.
 
-    Nur für gedeckelte Module, deren neueste Version außerhalb liegt: der
-    Modul-Endpoint listet alle Releases (~40 KB statt ~2 KB). Bei Fehlern
-    None - das Modul bleibt dann 'outdated', statt ein Update zu verstecken.
+    Nur wenn die neueste Release allein nicht reicht (Deckelung, Build-
+    Suffix): der Modul-Endpoint listet alle Releases (~40 KB statt ~2 KB).
+    Bei Fehlern None.
     """
     try:
         response = session.get(_FORGE_MODULES_URL + module_name,
@@ -295,9 +316,17 @@ def _highest_allowed_version(session, module_name, clauses):
     except (requests.RequestException, ValueError):
         logger.warning("Release-Liste für %s nicht abrufbar", module_name)
         return None
-    allowed = [r['version'] for r in releases
-               if r.get('version') and not r.get('deleted_at')
-               and _satisfies(r['version'], clauses)]
+    return [r['version'] for r in releases
+            if r.get('version') and not r.get('deleted_at')]
+
+
+def _highest_allowed_version(versions, clauses):
+    """Höchste Forge-Release innerhalb der Deckelung (z.B. 1.2.4 bei < 2.0.0).
+
+    Ohne Release-Liste None - das Modul bleibt dann 'outdated', statt ein
+    Update zu verstecken.
+    """
+    allowed = [v for v in versions or [] if _satisfies(v, clauses)]
     return max(allowed, key=_version_key, default=None)
 
 
@@ -312,6 +341,9 @@ def _fetch_single_module(module_name, installed_version, cap=None):
     Mit Deckelung (cap) und neuester Version außerhalb des erlaubten
     Bereichs zählt die höchste erlaubte Release: ist sie installiert, ist
     der Status 'capped' (kein Upgrade-Pfad), sonst 'outdated'.
+
+    Bei Versionen mit Build-Suffix (dsc-Module) bestimmt die Release-Liste
+    die neueste Version, nicht die Sortierung der Forge.
     """
     module_data = _forge_result(module_name, installed_version, cap)
 
@@ -332,6 +364,10 @@ def _fetch_single_module(module_name, installed_version, cap=None):
 
             release = results[0]
             forge_version = release.get('version')
+            versions = None
+            if forge_version and _BUILD_VERSION_RE.fullmatch(forge_version):
+                versions = _release_versions(session, module_name)
+                forge_version = _newest_build(versions, forge_version)
             if forge_version:
                 module_data['forgeVersion'] = forge_version
                 module_data['status'] = 'current' if installed_version == forge_version else 'outdated'
@@ -341,7 +377,9 @@ def _fetch_single_module(module_name, installed_version, cap=None):
                 logger.warning("Ungültige constraint für %s: %r", module_name, cap['constraint'])
             if (clauses and module_data['status'] == 'outdated'
                     and not _satisfies(forge_version, clauses)):
-                allowed = _highest_allowed_version(session, module_name, clauses)
+                if versions is None:
+                    versions = _release_versions(session, module_name)
+                allowed = _highest_allowed_version(versions, clauses)
                 if allowed:
                     module_data['allowedVersion'] = allowed
                     installed_key = _version_key(installed_version)

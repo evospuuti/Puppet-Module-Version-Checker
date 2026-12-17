@@ -57,6 +57,12 @@ pytest tests/
   zurück auf eine reine Version setzen.
 - `github_releases`: `owner/repo` → getrackte Version
 
+Versionen mit Build-Suffix (dsc-Module, z.B. `1.4.0-0-13`): Die Forge
+vergleicht das Suffix als SemVer-Prerelease zeichenweise und meldet deshalb
+`1.4.0-0-9` als neueste Release. Für solche Module holt das Dashboard die
+Release-Liste und vergleicht die Builds numerisch (eine zusätzliche Abfrage
+pro betroffenem Modul).
+
 Empfohlen: Mit der Umgebungsvariable `GITHUB_TOKEN` werden GitHub-Abfragen
 authentifiziert. Ohne Token gilt das Limit von 60 Requests/h pro IP - bei
 geteilten Egress-IPs (Vercel) ist das schnell erschöpft und die GitHub-Checks
