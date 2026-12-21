@@ -4,12 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="light dark">
-    <meta name="theme-color" content="#0066cc">
+    <meta name="theme-color" content="#0b5f73">
     <meta name="description" content="Puppet Module: Vergleich der getrackten Versionen mit Puppet Forge">
     <title>Puppet Module - Version Tracker</title>
     <link rel="icon" href="/favicon.ico" type="image/svg+xml">
-    <script src="/scripts/theme-init.js?v=8"></script>
-    <link rel="stylesheet" href="/styles/shared.css?v=8">
+    <!-- Theme vor dem Stylesheet setzen: Script wartet so nicht auf das CSS, kein Flash -->
+    <script src="/scripts/theme-init.js?v=9"></script>
+    <link rel="preload" href="/fonts/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/styles/shared.css?v=9">
 </head>
 <body>
     <a href="#main" class="skip-link">Zum Inhalt springen</a>
@@ -19,69 +21,66 @@
             <button class="nav-toggle" id="navToggle" aria-label="Menü" aria-expanded="false" aria-controls="navLinks">&#9776;</button>
             <div class="nav-links" id="navLinks">
                 <a href="/">Dashboard</a>
-                <a href="/puppet.html" class="active" aria-current="page">Puppet Module</a>
-                <button id="themeToggle" class="btn btn-secondary" aria-label="Farbschema wechseln">Theme</button>
+                <a href="/puppet.html" aria-current="page">Puppet Module</a>
+                <button id="themeToggle" class="theme-toggle" aria-label="Farbschema wechseln">
+                    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+                        <circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                        <path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/>
+                    </svg>
+                    <span class="theme-label">Farbschema</span>
+                </button>
             </div>
         </div>
     </nav>
 
     <main class="container" id="main">
-        <div class="page-header flex justify-between items-center">
+        <div class="page-header">
             <div>
                 <h1 class="page-title">Puppet Module</h1>
-                <p class="page-subtitle">Vergleich mit Puppet Forge</p>
+                <p class="meta">Installierte Versionen im Vergleich mit Puppet Forge und GitHub</p>
             </div>
-            <div class="flex items-center gap-1">
-                <span class="text-muted text-small" id="lastUpdated" aria-live="polite"></span>
+            <div class="page-actions">
+                <span class="meta" id="lastUpdated" aria-live="polite"></span>
                 <button id="refreshBtn" class="btn btn-primary">Aktualisieren</button>
             </div>
         </div>
 
-        <div class="stats">
-            <div class="stat">
-                <div class="stat-value text-success" id="currentCount">-</div>
-                <div class="stat-label">Aktuell</div>
-            </div>
-            <div class="stat">
-                <div class="stat-value text-warning" id="outdatedCount">-</div>
-                <div class="stat-label">Updates</div>
-            </div>
-            <div class="stat">
-                <div class="stat-value text-info" id="cappedCount">-</div>
-                <div class="stat-label">Gedeckelt</div>
-            </div>
-            <div class="stat">
-                <div class="stat-value text-danger" id="errorCount">-</div>
-                <div class="stat-label">Fehler</div>
-            </div>
+        <section class="overview" aria-label="Module nach Status">
+            <div class="strip" id="statusStrip" aria-hidden="true"></div>
+            <ul class="legend">
+                <li class="status kind-error"><b id="errorCount">-</b> Fehler</li>
+                <li class="status kind-major"><b id="majorCount">-</b> Major-Updates</li>
+                <li class="status kind-update"><b id="updateCount">-</b> Minor/Patch-Updates</li>
+                <li class="status kind-capped"><b id="cappedCount">-</b> Gedeckelt</li>
+                <li class="status kind-current"><b id="currentCount">-</b> Aktuell</li>
+            </ul>
+        </section>
+
+        <div class="toolbar">
+            <input type="search" id="filter" class="filter-input" placeholder="Name oder Version" aria-label="Module filtern" autocomplete="off">
+            <span class="meta" id="moduleCount" aria-live="polite"></span>
         </div>
 
-        <div class="card">
-            <div class="flex justify-between items-center gap-1 mb-2">
-                <input type="search" id="filter" class="filter-input" placeholder="Filter..." aria-label="Module filtern" autocomplete="off">
-                <span class="text-muted" id="moduleCount" aria-live="polite"></span>
-            </div>
-
-            <div class="table-container">
-                <table>
-                    <thead>
-                        <tr>
-                            <th scope="col" class="sortable" data-sort="name" data-label="Modul" tabindex="0">Modul</th>
-                            <th scope="col" class="sortable" data-sort="tracked" data-label="Tracked" tabindex="0">Tracked</th>
-                            <th scope="col" class="sortable" data-sort="forge" data-label="Forge" tabindex="0">Forge</th>
-                            <th scope="col" class="sortable" data-sort="status" data-label="Status" tabindex="0">Status</th>
-                            <th scope="col">Link</th>
-                        </tr>
-                    </thead>
-                    <tbody id="moduleTable">
-                        <tr><td colspan="5"><div class="loading"><div class="spinner"></div> Laden...</div></td></tr>
-                    </tbody>
-                </table>
-            </div>
+        <div class="table-container">
+            <table class="modules" role="table">
+                <thead role="rowgroup">
+                    <tr role="row">
+                        <th scope="col" role="columnheader" class="sortable" data-sort="name" tabindex="0">Modul</th>
+                        <th scope="col" role="columnheader" class="sortable" data-sort="tracked" tabindex="0">Installiert</th>
+                        <th scope="col" role="columnheader" class="sortable" data-sort="forge" tabindex="0">Neueste</th>
+                        <th scope="col" role="columnheader" class="sortable" data-sort="status" tabindex="0">Status</th>
+                        <th scope="col" role="columnheader">Quelle</th>
+                    </tr>
+                </thead>
+                <tbody id="moduleTable" role="rowgroup">
+                    <tr><td colspan="5" class="text-muted">Module werden geladen …</td></tr>
+                </tbody>
+            </table>
         </div>
     </main>
 
-    <script src="/scripts/shared.js?v=8"></script>
-    <script src="/scripts/puppet.js?v=8"></script>
+    <script src="/scripts/shared.js?v=9"></script>
+    <script src="/scripts/modules.js?v=9"></script>
+    <script src="/scripts/puppet.js?v=9"></script>
 </body>
 </html>

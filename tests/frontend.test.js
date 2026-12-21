@@ -1,4 +1,5 @@
-// Tests für die Cache-Logik in public/scripts/shared.js.
+// Tests für die Cache-Logik (shared.js) und die Auswertung der Module (modules.js)
+// in public/scripts.
 // Ohne Abhängigkeiten: node --test tests/frontend.test.js
 const test = require('node:test');
 const assert = require('node:assert');
@@ -91,4 +92,61 @@ test('Fehler wird gemeldet, alte Daten bleiben stehen', async () => {
     assert.deepEqual(events.map((e) => e[0]), ['data', 'error']);
     assert.equal(events[1][2], true);
     assert.deepEqual(JSON.parse(store[KEY]).data, ['alt']);
+});
+
+// modules.js: nur die Auswertung, ohne DOM
+const modules = {};
+vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, '../public/scripts/modules.js'), 'utf8'), modules);
+// Objekte aus dem vm-Kontext haben einen anderen Prototyp
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+const mod = (status, serverVersion, forgeVersion, extra) =>
+    ({ name: 'm', deprecated: false, status, serverVersion, forgeVersion, ...extra });
+
+test('splitVersion trennt an der ersten abweichenden Stelle', () => {
+    for (const [from, to, same, changed, major] of [
+        ['6.4.1', '6.6.1', '6.', '6.1', false],
+        ['11.3.2', '11.3.10', '11.3.', '10', false],
+        ['1.10.0', '11.0.0', '', '11.0.0', true],
+        ['1.4.0-0-9', '1.4.0-0-13', '1.4.0-0-', '13', false],
+        ['6.0', '6.0.1', '6.0.', '1', false],
+        ['6.0.0', '6.0.0', '6.0.0', '', false],
+    ]) {
+        assert.deepEqual(plain(modules.splitVersion(from, to)), { same, changed, major }, from + ' ' + to);
+    }
+});
+
+test('moduleKind unterscheidet Major-Update, Update und Fehler', () => {
+    assert.equal(modules.moduleKind(mod('outdated', '8.1.0', '9.0.0')), 'major');
+    assert.equal(modules.moduleKind(mod('outdated', '8.1.0', '8.2.0')), 'update');
+    // Gedeckelt mit neuerer erlaubter Version: Sprung auf 2.x ist nicht möglich
+    assert.equal(modules.moduleKind(
+        mod('outdated', '1.2.3', '2.1.2', { allowedVersion: '1.3.0' })), 'update');
+    assert.equal(modules.moduleKind(mod('capped', '1.2.3', '2.1.2')), 'capped');
+    assert.equal(modules.moduleKind(mod('current', '1.0.0', '1.0.0')), 'current');
+    assert.equal(modules.moduleKind(mod('error', '1.0.0', '')), 'error');
+    assert.equal(modules.moduleKind(mod('unknown', '1.0.0', '')), 'error');
+    const deprecated = mod('current', '1.0.0', '1.0.0', { deprecated: true });
+    assert.equal(modules.moduleKind(deprecated), 'error');
+    assert.equal(modules.moduleStatusText(deprecated), 'Deprecated');
+});
+
+test('summarizeModules bewertet wie /api/system_status', () => {
+    const current = mod('current', '1.0.0', '1.0.0');
+    const outdated = mod('outdated', '1.0.0', '2.0.0');
+    const failed = mod('error', '1.0.0', '');
+    for (const [list, status, headline] of [
+        [[], 'Warnung', 'Keine Module geprüft'],
+        [[current], 'OK', 'Alle Module aktuell'],
+        [[current, mod('capped', '1.0.0', '2.0.0')], 'OK', 'Keine offenen Updates'],
+        [[current, outdated], 'Info', '1 von 2 Modulen hat ein Update'],
+        [[outdated, outdated, failed], 'Warnung',
+            '2 von 3 Modulen haben ein Update, 1 Check fehlgeschlagen'],
+        [[current, mod('current', '1.0.0', '1.0.0', { deprecated: true })], 'Warnung',
+            '1 Modul deprecated'],
+    ]) {
+        const summary = modules.summarizeModules(list);
+        assert.deepEqual([summary.status, summary.headline], [status, headline]);
+    }
 });
