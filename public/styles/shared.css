@@ -13,19 +13,19 @@
    Reihenfolge error, major, update, capped, current ist auch bei
    Rot-Grün-Schwäche unterscheidbar. */
 :root {
-    --bg: #edf1f2;
-    --surface: #ffffff;
+    --bg: #d5dcde;
+    --surface: #e4eaeb;
     --text: #16262b;
-    --text-muted: #4f6369;
-    --border: #d2dcdf;
+    --text-muted: #46595f;
+    --border: #bfcacd;
     --primary: #0b5f73;
-    --on-primary: #ffffff;
-    --danger: #b01c35;
-    --st-error: #b01c35;
-    --st-major: #d4600c;
-    --st-update: #e3ae0a;
-    --st-capped: #8b979c;
-    --st-current: #0f9444;
+    --on-primary: #f4f8f9;
+    --danger: #a81a32;
+    --st-error: #a81a32;
+    --st-major: #cf5c0a;
+    --st-update: #dca50a;
+    --st-capped: #7f8b90;
+    --st-current: #0e8c40;
     color-scheme: light;
 }
 
