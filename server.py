@@ -16,6 +16,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from werkzeug.exceptions import NotFound
+from werkzeug.http import generate_etag
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 # ============================================================================
@@ -107,16 +108,21 @@ def add_security_headers(response):
     # Vercel-Edge cacht 5 Minuten (s-maxage) und liefert danach bis zu 10
     # Minuten stale aus, während im Hintergrund revalidiert wird. Damit
     # erreichen die meisten Requests die Serverless Function gar nicht.
+    # Routen mit eigenem Cache-Control (siehe _data_response) bleiben so.
     if (request.path.startswith('/api/') and request.method == 'GET'
-            and response.status_code == 200):
+            and response.status_code == 200
+            and 'Cache-Control' not in response.headers):
         response.headers['Cache-Control'] = (
             'public, max-age=0, s-maxage=300, stale-while-revalidate=600')
-        # ETag + Conditional GET: max-age=0 lässt den Browser bei jedem
-        # Seitenaufruf revalidieren. Mit passendem If-None-Match geht nur
-        # ein 304 ohne Body über die Leitung statt der kompletten JSON-Antwort.
-        if not response.direct_passthrough:
-            response.add_etag()
-            response = response.make_conditional(request)
+
+    # ETag + Conditional GET: max-age=0 lässt den Browser bei jedem
+    # Seitenaufruf revalidieren. Mit passendem If-None-Match geht nur
+    # ein 304 ohne Body über die Leitung statt der kompletten JSON-Antwort.
+    if (request.path.startswith('/api/') and request.method == 'GET'
+            and response.status_code == 200
+            and not response.direct_passthrough):
+        response.add_etag()
+        response = response.make_conditional(request)
 
     return response
 
@@ -169,11 +175,41 @@ def _version_key(text):
 # '-0-13': sort_by=version und current_release liefern eine alte Build.
 _BUILD_VERSION_RE = re.compile(r'\d+(?:\.\d+)*(?:-\d+)+')
 _NUMERIC_VERSION_RE = re.compile(r'\d+(?:\.\d+)*(?:-\d+)*')
+_RELEASE_RE = re.compile(r'(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?')
 
 
-def _build_key(text):
-    """'1.4.0-0-13' -> (1, 4, 0, 0, 13): Version samt Build-Suffix numerisch."""
-    return tuple(int(p) for p in re.findall(r'\d+', text))
+def _release_key(text):
+    """Sortierschlüssel für vollständige Versionen; None, wenn keine Version.
+
+    Reihenfolge: 2.0.0-rc1 < 2.0.0 < 2.0.0-0-9 < 2.0.0-0-13. Anders als
+    _version_key (nur Hauptversion, für Bereiche wie '< 2.0.0') zählt das
+    Suffix mit.
+    """
+    m = _RELEASE_RE.fullmatch(str(text or '').strip())
+    if not m:
+        return None
+    base, suffix = _version_key(m.group(1)), m.group(2)
+    if not suffix:
+        return base, 1, ()
+    parts = re.split(r'[.-]', suffix)
+    if all(p.isdecimal() for p in parts) and '.' not in suffix:
+        return base, 1, tuple(int(p) for p in parts)
+    # Prerelease nach SemVer: numerische Teile liegen unter alphanumerischen
+    return base, 0, tuple((0, int(p), '') if p.isdecimal() else (1, 0, p)
+                          for p in parts)
+
+
+def _is_current(installed, latest):
+    """Installiert ist mindestens so neu wie latest.
+
+    Nur auf Gleichheit zu prüfen, meldete eine neuere installierte Version
+    als "Update" (z.B. wenn die Forge eine Release zurückzieht).
+    """
+    if installed == latest:
+        return True
+    installed_key, latest_key = _release_key(installed), _release_key(latest)
+    return (installed_key is not None and latest_key is not None
+            and installed_key >= latest_key)
 
 
 def _newest_build(versions, forge_version):
@@ -182,7 +218,7 @@ def _newest_build(versions, forge_version):
     Ohne Release-Liste (Fehler) bleibt es bei der Angabe der Forge.
     """
     numeric = [v for v in versions or [] if _NUMERIC_VERSION_RE.fullmatch(v)]
-    return max(numeric + [forge_version], key=_build_key)
+    return max(numeric + [forge_version], key=_release_key)
 
 
 def _parse_constraint(text):
@@ -323,11 +359,13 @@ def _release_versions(session, module_name):
 def _highest_allowed_version(versions, clauses):
     """Höchste Forge-Release innerhalb der Deckelung (z.B. 1.2.4 bei < 2.0.0).
 
+    Prereleases zählen nicht als Upgrade-Pfad, Build-Suffixe schon.
     Ohne Release-Liste None - das Modul bleibt dann 'outdated', statt ein
     Update zu verstecken.
     """
-    allowed = [v for v in versions or [] if _satisfies(v, clauses)]
-    return max(allowed, key=_version_key, default=None)
+    allowed = [v for v in versions or []
+               if _NUMERIC_VERSION_RE.fullmatch(v) and _satisfies(v, clauses)]
+    return max(allowed, key=_release_key, default=None)
 
 
 def _github_result(repo_name, tracked_version):
@@ -370,7 +408,7 @@ def _fetch_single_module(module_name, installed_version, cap=None):
                 forge_version = _newest_build(versions, forge_version)
             if forge_version:
                 module_data['forgeVersion'] = forge_version
-                module_data['status'] = 'current' if installed_version == forge_version else 'outdated'
+                module_data['status'] = 'current' if _is_current(installed_version, forge_version) else 'outdated'
 
             clauses = _parse_constraint(cap['constraint']) if cap else None
             if cap and cap['constraint'] and clauses is None:
@@ -382,8 +420,7 @@ def _fetch_single_module(module_name, installed_version, cap=None):
                 allowed = _highest_allowed_version(versions, clauses)
                 if allowed:
                     module_data['allowedVersion'] = allowed
-                    installed_key = _version_key(installed_version)
-                    if installed_key and installed_key >= _version_key(allowed):
+                    if _is_current(installed_version, allowed):
                         module_data['status'] = 'capped'
 
             module_data['deprecated'] = (release.get('module') or {}).get('deprecated_at') is not None
@@ -428,7 +465,7 @@ def _fetch_single_github_release(repo_name, tracked_version):
                 latest = tag.lstrip('v')
                 release_data['forgeVersion'] = latest
                 tracked_clean = tracked_version.lstrip('v')
-                release_data['status'] = 'current' if tracked_clean == latest else 'outdated'
+                release_data['status'] = 'current' if _is_current(tracked_clean, latest) else 'outdated'
         else:
             logger.warning("GitHub API status %d for %s", response.status_code, repo_name)
             release_data['status'] = 'error'
@@ -475,9 +512,18 @@ _FETCH_DEADLINE = 8
 # Connection Pooling wirkungslos machen.
 _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS)
 
-def fetch_modules_data():
-    """Holt alle Puppet Module + GitHub Release Daten (über den fetch_all_data-Cache)."""
-    return fetch_all_data()['modules']
+# Alles andere ('error', 'unknown') heißt: der Check hat nichts Verwertbares
+# geliefert.
+_OK_STATUSES = {'current', 'outdated', 'capped'}
+
+
+def _check_failed(module):
+    return module.get('status') not in _OK_STATUSES
+
+
+def _is_degraded(data):
+    """Unvollständiges Ergebnis: Check fehlgeschlagen oder gar keine Module."""
+    return not data['modules'] or any(_check_failed(m) for m in data['modules'])
 
 # ============================================================================
 # IN-MEMORY CACHE (Single-Flight)
@@ -487,8 +533,20 @@ def fetch_modules_data():
 # manipulierte Pickles ablegen (Code-Ausführung beim Laden). Eine warme
 # Vercel-Instanz behält Modul-Globals ohnehin über Invocations hinweg.
 
+_CACHE_TTL = 300
+# Unvollständige Ergebnisse nur kurz halten: ein kurzer Forge-Ausfall soll
+# nicht minutenlang stehen bleiben. Nicht kürzer, sonst reißt ein dauerhafter
+# Fehler ohne GITHUB_TOKEN das GitHub-Limit (60 Requests/h).
+_DEGRADED_TTL = 60
+# "Aktualisieren" im Frontend: Daten bis zu diesem Alter gelten als frisch.
+# Begrenzt, wie oft Clients einen Upstream-Fan-out auslösen können.
+_REFRESH_MAX_AGE = 60
+
+
 class _SingleFlightCache:
     """TTL-Cache für einen einzelnen Wert.
+
+    ttl ist eine Zahl oder eine Funktion(value) -> Sekunden.
 
     Bei einem Miss rechnet genau ein Thread neu; parallele Requests warten
     auf dessen Ergebnis, statt den kompletten Upstream-Fan-out mehrfach
@@ -498,31 +556,38 @@ class _SingleFlightCache:
     def __init__(self, ttl):
         self._ttl = ttl
         self._lock = threading.Lock()
-        self._entry = None  # (expires_at, value)
+        self._entry = None  # (stored_at, ttl, value)
 
-    def _fresh(self):
+    def _fresh(self, max_age):
         entry = self._entry
-        if entry and entry[0] > time.monotonic():
-            return entry
-        return None
+        if not entry:
+            return None
+        stored_at, ttl, _ = entry
+        if max_age is not None:
+            ttl = min(ttl, max_age)
+        return entry if time.monotonic() - stored_at < ttl else None
 
-    def get_or_compute(self, compute):
-        entry = self._fresh()
+    def get_or_compute(self, compute, max_age=None):
+        """Gecachter Wert oder compute(); max_age verkürzt die TTL für diesen
+        Aufruf."""
+        entry = self._fresh(max_age)
         if entry:
-            return entry[1]
+            return entry[2]
         with self._lock:
-            entry = self._fresh()
+            entry = self._fresh(max_age)
             if entry:
-                return entry[1]
+                return entry[2]
             value = compute()
-            self._entry = (time.monotonic() + self._ttl, value)
+            ttl = self._ttl(value) if callable(self._ttl) else self._ttl
+            self._entry = (time.monotonic(), ttl, value)
             return value
 
     def clear(self):
         self._entry = None
 
 
-cache = _SingleFlightCache(ttl=300)
+cache = _SingleFlightCache(
+    ttl=lambda data: _DEGRADED_TTL if _is_degraded(data) else _CACHE_TTL)
 
 # ============================================================================
 # COMBINED DATA FETCH (autoresearch-Pattern: prefetch/overlap I/O)
@@ -530,9 +595,14 @@ cache = _SingleFlightCache(ttl=300)
 # Einziger gecachter Fetch: /api/modules und /api/system_status teilen sich
 # denselben Cache-Eintrag, statt dieselben Upstream-APIs mehrfach abzufragen.
 
-def fetch_all_data():
-    """Holt Puppet-Module und GitHub-Releases (5 Minuten gecacht)."""
-    return cache.get_or_compute(_fetch_all_data_uncached)
+def _utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def fetch_all_data(max_age=None):
+    """Holt Puppet-Module und GitHub-Releases (5 Minuten gecacht, bei
+    fehlgeschlagenen Checks 1 Minute)."""
+    return cache.get_or_compute(_fetch_all_data_uncached, max_age)
 
 
 def _fetch_all_data_uncached():
@@ -575,17 +645,16 @@ def _fetch_all_data_uncached():
             result['error'] = 'Timeout'
             modules.append(result)
 
-    # as_completed liefert in Fertigstellungs-Reihenfolge. Ohne Sortierung
-    # wechselt der ETag von /api/modules bei jedem Cache-Refresh, auch wenn
-    # sich nichts geändert hat - Browser bekämen dann 200 statt 304.
+    # as_completed liefert in Fertigstellungs-Reihenfolge: für eine stabile
+    # Ausgabe nach Name sortieren.
     modules.sort(key=lambda m: m['name'])
 
     return {
         'modules': modules,
-        # Zeitpunkt des Upstream-Abrufs: wird im Dashboard als "Aktualisiert"
-        # angezeigt und hält den ETag von /api/system_status über die
-        # Cache-Laufzeit stabil (statt bei jedem Request neu zu wechseln).
-        'fetched_at': datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        # Zeitpunkt des Upstream-Abrufs: wird im Frontend als "Aktualisiert"
+        # angezeigt und hält die ETags über die Cache-Laufzeit stabil (statt
+        # bei jedem Request neu zu wechseln).
+        'fetched_at': _utc_now(),
     }
 
 # ============================================================================
@@ -622,13 +691,42 @@ def serve_favicon():
 # API ROUTES - PUPPET MODULES
 # ============================================================================
 
+def _data_response(payload, data, refresh=False):
+    """JSON-Antwort zu einem fetch_all_data-Ergebnis.
+
+    X-Fetched-At nennt den Zeitpunkt des Upstream-Abrufs, damit das Frontend
+    den echten Datenstand zeigt: Function- und Edge-Cache können zusammen
+    rund 20 Minuten alt sein. Der Zeitpunkt steckt mit im ETag, weil die
+    Vercel-Edge eigene Header im 304 weglässt - der Browser behielte sonst
+    den alten Wert.
+    """
+    response = jsonify(payload)
+    fetched_at = data.get('fetched_at')
+    if fetched_at:
+        response.headers['X-Fetched-At'] = fetched_at
+        response.set_etag(generate_etag(response.get_data() + fetched_at.encode()))
+    if refresh:
+        # Expliziter Refresh: weder Browser noch Edge dürfen das speichern
+        response.headers['Cache-Control'] = 'no-store'
+    elif _is_degraded(data):
+        # Kein stale-while-revalidate: Fehler nicht länger als nötig zeigen
+        response.headers['Cache-Control'] = (
+            f'public, max-age=0, s-maxage={_DEGRADED_TTL}')
+    return response
+
+
 @app.route('/api/modules', methods=['GET'])
 @limiter.limit("30 per minute")
 def get_modules():
-    """Ruft Puppet Module Informationen vom Puppet Forge ab."""
+    """Ruft Puppet Module Informationen vom Puppet Forge ab.
+
+    ?refresh=1 umgeht den Edge-Cache und akzeptiert nur Daten, die höchstens
+    _REFRESH_MAX_AGE Sekunden alt sind.
+    """
+    refresh = request.args.get('refresh') == '1'
     try:
-        result = fetch_modules_data()
-        return jsonify(result)
+        data = fetch_all_data(max_age=_REFRESH_MAX_AGE if refresh else None)
+        return _data_response(data['modules'], data, refresh)
     except Exception:
         logger.exception("Critical error in get_modules")
         return jsonify({'error': 'Serverfehler beim Laden der Module'}), 500
@@ -641,6 +739,51 @@ def _plural(count, singular, plural):
     return f"{count} {singular if count == 1 else plural}"
 
 
+def _summarize(modules):
+    """Status und Details für das Dashboard."""
+    if not modules:
+        # versions.json fehlt oder ist kaputt (load_versions liefert dann
+        # leere Defaults) - nichts geprüft heißt nicht "alles aktuell"
+        return {"status": "Warnung",
+                "details": "Keine Module geprüft (versions.json prüfen)"}
+
+    outdated_count = 0
+    capped_count = 0
+    deprecated_count = 0
+    error_count = 0
+    for module in modules:
+        if module.get('deprecated'):
+            deprecated_count += 1
+        elif module.get('status') == 'outdated':
+            outdated_count += 1
+        elif module.get('status') == 'capped':
+            capped_count += 1
+        elif _check_failed(module):
+            error_count += 1
+
+    # Fehlgeschlagene Checks (Timeout, HTTP 403/5xx, keine Version) dürfen
+    # nicht als "Alle Module aktuell" durchgehen
+    details = []
+    if deprecated_count:
+        details.append(_plural(deprecated_count, 'Modul', 'Module') + " deprecated")
+    if error_count:
+        details.append(_plural(error_count, 'Check', 'Checks') + " fehlgeschlagen")
+    if outdated_count:
+        details.append(_plural(outdated_count, 'Update', 'Updates') + " verfügbar")
+    if capped_count:
+        details.append(_plural(capped_count, 'Modul', 'Module') + " gedeckelt")
+
+    if deprecated_count or error_count:
+        return {"status": "Warnung", "details": ", ".join(details)}
+    if outdated_count:
+        return {"status": "Info", "details": ", ".join(details)}
+    if capped_count:
+        # Gedeckelt heißt: kein Upgrade-Pfad, also nichts zu tun
+        return {"status": "OK",
+                "details": "Keine offenen Updates, " + ", ".join(details)}
+    return {"status": "OK", "details": "Alle Module aktuell"}
+
+
 @app.route('/api/system_status', methods=['GET'])
 @limiter.limit("30 per minute")
 def get_system_status():
@@ -649,62 +792,19 @@ def get_system_status():
     autoresearch-Pattern: Nutzt fetch_all_data() für paralleles Laden
     statt sequentieller Einzelabfragen.
     """
-
-    # Puppet Module Status
-    puppet_status = {"status": "Unbekannt", "details": "Keine Daten verfügbar"}
-    timestamp = None
-
     try:
         all_data = fetch_all_data()
-        timestamp = all_data.get('fetched_at')
-        modules = all_data['modules']
-
-        # Puppet-Analyse
-        outdated_count = 0
-        capped_count = 0
-        deprecated_count = 0
-        error_count = 0
-        for module in modules:
-            if module.get('deprecated'):
-                deprecated_count += 1
-            elif module.get('status') == 'outdated':
-                outdated_count += 1
-            elif module.get('status') == 'capped':
-                capped_count += 1
-            elif module.get('status') == 'error':
-                error_count += 1
-
-        # Fehlgeschlagene Checks (Timeout, HTTP 403/5xx) dürfen nicht als
-        # "Alle Module aktuell" durchgehen
-        details = []
-        if deprecated_count:
-            details.append(_plural(deprecated_count, 'Modul', 'Module') + " deprecated")
-        if error_count:
-            details.append(_plural(error_count, 'Check', 'Checks') + " fehlgeschlagen")
-        if outdated_count:
-            details.append(_plural(outdated_count, 'Update', 'Updates') + " verfügbar")
-        if capped_count:
-            details.append(_plural(capped_count, 'Modul', 'Module') + " gedeckelt")
-
-        if deprecated_count or error_count:
-            puppet_status = {"status": "Warnung", "details": ", ".join(details)}
-        elif outdated_count:
-            puppet_status = {"status": "Info", "details": ", ".join(details)}
-        elif capped_count:
-            # Gedeckelt heißt: kein Upgrade-Pfad, also nichts zu tun
-            puppet_status = {"status": "OK",
-                             "details": "Keine offenen Updates, " + ", ".join(details)}
-        else:
-            puppet_status = {"status": "OK", "details": "Alle Module aktuell"}
-
+        return _data_response({
+            "puppet": _summarize(all_data['modules']),
+            "timestamp": all_data.get('fetched_at') or _utc_now(),
+        }, all_data)
     except Exception:
+        # 500 statt 200: sonst cachen Edge und Browser den Fehler minutenlang
         logger.exception("Error fetching system status")
-        puppet_status = {"status": "Error", "details": "Fehler beim Laden"}
-
-    return jsonify({
-        "puppet": puppet_status,
-        "timestamp": timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    })
+        return jsonify({
+            "puppet": {"status": "Error", "details": "Fehler beim Laden"},
+            "timestamp": _utc_now(),
+        }), 500
 
 # ============================================================================
 # API ROUTES - VERSION MANAGEMENT

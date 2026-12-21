@@ -106,7 +106,7 @@ class TestStaticResponseTime:
 class TestAPICachedOverhead:
 
     def test_api_modules_cached(self, client):
-        with patch.object(server, 'fetch_modules_data', return_value=[]):
+        with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
             client.get('/api/modules')
             result = _measure_ms(lambda: client.get('/api/modules'))
         _print_result('GET /api/modules (cached)', result)
@@ -144,7 +144,7 @@ class TestParallelFetchReal:
 
         def run_once():
             server.cache.clear()
-            return server.fetch_modules_data()
+            return server.fetch_all_data()
 
         with patch.object(server.requests.Session, 'get', side_effect=delayed_get):
             result = _measure_ms(run_once, iterations=10)
@@ -212,7 +212,7 @@ class TestCacheEffectiveness:
         # Cache Miss: clear + fetch
         def run_miss():
             server.cache.clear()
-            return server.fetch_modules_data()
+            return server.fetch_all_data()
 
         with patch.object(server.requests.Session, 'get', side_effect=delayed_get):
             miss_result = _measure_ms(run_miss, iterations=5)
@@ -220,8 +220,8 @@ class TestCacheEffectiveness:
         # Cache Hit: fetch einmal, dann messen
         with patch.object(server.requests.Session, 'get', side_effect=delayed_get):
             server.cache.clear()
-            server.fetch_modules_data()
-            hit_result = _measure_ms(lambda: server.fetch_modules_data(), iterations=20)
+            server.fetch_all_data()
+            hit_result = _measure_ms(lambda: server.fetch_all_data(), iterations=20)
 
         _print_result('Cache MISS (12 modules, 10ms delay)', miss_result)
         _print_result('Cache HIT  (12 modules)', hit_result)

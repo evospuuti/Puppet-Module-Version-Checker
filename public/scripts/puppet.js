@@ -122,10 +122,10 @@ function updateSortHeaders() {
 
 function getSortOrder(m) {
     if (m.deprecated) return 4;
-    if (m.status === 'error') return 3;
     if (m.status === 'outdated') return 2;
     if (m.status === 'capped') return 1;
-    return 0;
+    if (m.status === 'current') return 0;
+    return 3; // error, unknown
 }
 
 function updateStats() {
@@ -133,10 +133,11 @@ function updateStats() {
     for (var i = 0; i < modules.length; i++) {
         // Deprecated zuerst: wie Badge und Sortierung, sonst zählt ein
         // deprecated Modul mit aktueller Version als "Aktuell"
-        if (modules[i].deprecated || modules[i].status === 'error') errors++;
+        if (modules[i].deprecated) errors++;
         else if (modules[i].status === 'current') current++;
         else if (modules[i].status === 'outdated') outdated++;
         else if (modules[i].status === 'capped') capped++;
+        else errors++; // 'unknown': Check ohne Ergebnis, Badge zeigt "Fehler"
     }
     document.getElementById('currentCount').textContent = current;
     document.getElementById('outdatedCount').textContent = outdated;

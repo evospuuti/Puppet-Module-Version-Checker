@@ -26,8 +26,13 @@ function loadStatus() {
             }
         },
         // onError
-        function(e) {
+        function(e, hadCache) {
             console.error(e);
+            if (hadCache) {
+                // Alte Daten stehen noch - Fehler nur in der Statuszeile zeigen
+                renderUpdateError(document.getElementById('lastUpdated'), e);
+                return;
+            }
             document.getElementById('statusTable').innerHTML =
                 '<tr><td colspan="3"><div class="error-message">' + escapeHtml(getErrorMessage(e)) + '</div></td></tr>';
         },

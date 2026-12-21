@@ -30,7 +30,11 @@ gefälschter Header hebelt es nicht aus.
 ```bash
 pip install pytest
 pytest tests/
+node --test tests/frontend.test.js   # Cache-Logik im Frontend, ohne npm-Pakete
 ```
+
+Beides läuft per GitHub Actions bei jedem Pull Request und auf `main`.
+Dependabot schlägt wöchentlich Updates für Python-Pakete und Actions vor.
 
 ## Versionen pflegen
 
@@ -74,15 +78,26 @@ laufen auf HTTP 403. Ein Fine-grained Token ohne Berechtigungen reicht
 | Endpoint | Beschreibung |
 |---|---|
 | `GET /api/modules` | Puppet Module + GitHub Releases mit Forge-/Release-Vergleich |
-| `GET /api/system_status` | Zusammenfassung für das Dashboard (deprecated oder fehlgeschlagene Checks → `Warnung`, nur Updates → `Info`, nur gedeckelte Module → `OK`) |
+| `GET /api/modules?refresh=1` | Wie oben, aber am Edge-Cache vorbei und höchstens 1 Minute alt |
+| `GET /api/system_status` | Zusammenfassung für das Dashboard (deprecated, fehlgeschlagene Checks oder gar keine Module → `Warnung`, nur Updates → `Info`, nur gedeckelte Module → `OK`) |
 | `GET /api/versions` | Rohdaten aus `versions.json` |
 
-Die Ergebnisse werden serverseitig 5 Minuten im Speicher gecacht (ein
-gemeinsamer Cache für beide Daten-Endpoints; bei parallelen Requests auf
-leeren Cache fragt nur einer die Upstream-APIs ab). Der gesamte Abruf hat ein
-Budget von 8 s, langsamere Quellen erscheinen als Timeout-Fehler. Das
-Frontend cacht zusätzlich per
-Stale-While-Revalidate in `localStorage`. API-Antworten tragen einen ETag;
-ein Conditional GET mit passendem `If-None-Match` liefert 304 ohne Body.
-"Aktualisieren" im Frontend erzwingt die Revalidierung, die vorhandenen
-Daten bleiben dabei sichtbar.
+### Caching
+
+- **Server:** 5 Minuten im Speicher, ein gemeinsamer Cache für beide
+  Daten-Endpoints. Bei parallelen Requests auf leeren Cache fragt nur einer
+  die Upstream-APIs ab. Der gesamte Abruf hat ein Budget von 8 s, langsamere
+  Quellen erscheinen als Timeout-Fehler.
+- **Vercel-Edge:** 5 Minuten, danach bis zu 10 Minuten stale, während im
+  Hintergrund neu geladen wird.
+- **Fehler:** Ist ein Check fehlgeschlagen, gilt für Server und Edge je
+  1 Minute ohne stale-Phase.
+- **Browser:** Stale-While-Revalidate in `localStorage` (5 Minuten).
+
+Der Header `X-Fetched-At` (UTC) nennt den Zeitpunkt des Upstream-Abrufs. Das
+Frontend zeigt ihn als „Aktualisiert“ an, nicht den Zeitpunkt des Requests.
+Antworten tragen einen ETag, ein Conditional GET mit passendem
+`If-None-Match` liefert 304 ohne Body.
+
+„Aktualisieren“ im Frontend nutzt `?refresh=1`. Die vorhandenen Daten bleiben
+dabei sichtbar.

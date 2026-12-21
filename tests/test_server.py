@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import threading
 import pytest
@@ -675,7 +676,7 @@ def test_cache_does_not_store_exceptions():
 
 def test_api_modules_returns_json(client):
     """GET /api/modules gibt JSON zurück."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         res = client.get('/api/modules')
     assert res.status_code == 200
     assert res.content_type == 'application/json'
@@ -683,7 +684,7 @@ def test_api_modules_returns_json(client):
 
 def test_api_modules_returns_list(client):
     """GET /api/modules gibt eine Liste zurück."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         res = client.get('/api/modules')
     assert isinstance(res.get_json(), list)
 
@@ -693,7 +694,7 @@ def test_api_modules_with_data(client):
     mock_data = [{'name': 'test', 'status': 'current', 'forgeVersion': '1.0.0',
                   'serverVersion': '1.0.0', 'deprecated': False,
                   'url': 'https://forge.puppet.com/modules/test'}]
-    with patch.object(server, 'fetch_modules_data', return_value=mock_data):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': mock_data}):
         res = client.get('/api/modules')
     data = res.get_json()
     assert len(data) == 1
@@ -703,7 +704,7 @@ def test_api_modules_with_data(client):
 def test_api_system_status_returns_all_fields(client):
     """GET /api/system_status enthält puppet und timestamp."""
     with patch.object(server, 'fetch_all_data',
-                      return_value={'modules': []}):
+                      return_value={'modules': [{'name': 'a', 'status': 'current'}]}):
         res = client.get('/api/system_status')
 
     data = res.get_json()
@@ -797,6 +798,9 @@ def test_api_system_status_error_handling(client):
     with patch.object(server, 'fetch_all_data', side_effect=Exception('test')):
         res = client.get('/api/system_status')
 
+    # 500 statt 200: Edge und Browser sollen den Fehler nicht cachen
+    assert res.status_code == 500
+    assert 's-maxage' not in res.headers.get('Cache-Control', '')
     data = res.get_json()
     assert data['puppet']['status'] == 'Error'
 
@@ -861,7 +865,7 @@ def test_api_versions_contains_github_releases(client):
 
 def test_api_modules_error_returns_500(client):
     """API gibt 500 zurück bei internem Fehler."""
-    with patch.object(server, 'fetch_modules_data', side_effect=Exception('test')):
+    with patch.object(server, 'fetch_all_data', side_effect=Exception('test')):
         res = client.get('/api/modules')
     assert res.status_code == 500
     assert 'error' in res.get_json()
@@ -869,7 +873,7 @@ def test_api_modules_error_returns_500(client):
 
 def test_api_modules_error_message(client):
     """Fehler-Response enthält deutsche Fehlermeldung."""
-    with patch.object(server, 'fetch_modules_data', side_effect=Exception('test')):
+    with patch.object(server, 'fetch_all_data', side_effect=Exception('test')):
         res = client.get('/api/modules')
     data = res.get_json()
     assert 'Serverfehler' in data['error']
@@ -877,7 +881,7 @@ def test_api_modules_error_message(client):
 
 def test_api_modules_only_get_allowed(client):
     """POST auf /api/modules gibt 405 zurück."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         res = client.post('/api/modules')
     assert res.status_code == 405
 
@@ -1009,7 +1013,7 @@ def test_security_headers_present(client):
 
 def test_security_headers_on_api(client):
     """Sicherheits-Header auch auf API-Endpoints."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         res = client.get('/api/modules')
     assert res.headers.get('X-Content-Type-Options') == 'nosniff'
     assert res.headers.get('X-Frame-Options') == 'DENY'
@@ -1062,7 +1066,7 @@ def test_csp_restricts_non_fallback_directives(client):
 
 def test_cross_origin_isolation_headers(client):
     """COOP/CORP auf Seiten und API."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         for path in ('/', '/api/modules'):
             res = client.get(path)
             assert res.headers.get('Cross-Origin-Opener-Policy') == 'same-origin', path
@@ -1071,7 +1075,7 @@ def test_cross_origin_isolation_headers(client):
 
 def test_api_sends_no_cors_headers(client):
     """Fremde Origins bekommen keine CORS-Freigabe (App ist same-origin)."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         res = client.get('/api/modules', headers={'Origin': 'https://evil.example'})
     assert 'Access-Control-Allow-Origin' not in res.headers
 
@@ -1091,7 +1095,8 @@ def test_vercel_static_headers_match_flask():
 
 def test_api_responses_have_cdn_cache_headers(client):
     """API-Antworten tragen s-maxage fuer das Vercel-Edge-Caching."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data',
+                      return_value={'modules': [{'name': 'a', 'status': 'current'}]}):
         res = client.get('/api/modules')
     cc = res.headers.get('Cache-Control', '')
     assert 's-maxage=300' in cc
@@ -1100,7 +1105,7 @@ def test_api_responses_have_cdn_cache_headers(client):
 
 def test_api_error_responses_not_cdn_cached(client):
     """Fehlerantworten (500) werden nicht am Edge gecacht."""
-    with patch.object(server, 'fetch_modules_data', side_effect=Exception('x')):
+    with patch.object(server, 'fetch_all_data', side_effect=Exception('x')):
         res = client.get('/api/modules')
     assert 's-maxage' not in res.headers.get('Cache-Control', '')
 
@@ -1265,14 +1270,14 @@ def test_known_pages_count():
 
 def test_api_responses_have_etag(client):
     """API-Antworten tragen einen ETag für Conditional GETs."""
-    with patch.object(server, 'fetch_modules_data', return_value=[]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': []}):
         res = client.get('/api/modules')
     assert res.headers.get('ETag')
 
 
 def test_api_conditional_request_returns_304(client):
     """Passender If-None-Match liefert 304 ohne Body."""
-    with patch.object(server, 'fetch_modules_data', return_value=[{'name': 'x'}]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': [{'name': 'x'}]}):
         first = client.get('/api/modules')
         etag = first.headers['ETag']
         second = client.get('/api/modules', headers={'If-None-Match': etag})
@@ -1283,7 +1288,7 @@ def test_api_conditional_request_returns_304(client):
 
 def test_api_conditional_request_stale_etag_returns_200(client):
     """Nicht passender If-None-Match liefert die volle Antwort."""
-    with patch.object(server, 'fetch_modules_data', return_value=[{'name': 'x'}]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': [{'name': 'x'}]}):
         res = client.get('/api/modules', headers={'If-None-Match': '"veraltet"'})
     assert res.status_code == 200
     assert res.get_json() == [{'name': 'x'}]
@@ -1291,7 +1296,7 @@ def test_api_conditional_request_stale_etag_returns_200(client):
 
 def test_api_error_responses_have_no_etag(client):
     """Fehlerantworten (500) bekommen keinen ETag."""
-    with patch.object(server, 'fetch_modules_data', side_effect=Exception('x')):
+    with patch.object(server, 'fetch_all_data', side_effect=Exception('x')):
         res = client.get('/api/modules')
     assert res.status_code == 500
     assert 'ETag' not in res.headers
@@ -1299,7 +1304,7 @@ def test_api_error_responses_have_no_etag(client):
 
 def test_api_json_is_compact_utf8(client):
     """JSON ist kompakt und liefert Umlaute als UTF-8 statt \\uXXXX."""
-    with patch.object(server, 'fetch_modules_data', return_value=[{'name': 'Prüfung'}]):
+    with patch.object(server, 'fetch_all_data', return_value={'modules': [{'name': 'Prüfung'}]}):
         res = client.get('/api/modules')
     assert res.data.strip() == '[{"name":"Prüfung"}]'.encode('utf-8')
     assert b'\\u00fc' not in res.data
@@ -1722,11 +1727,24 @@ DSC_RELEASES = ['1.4.0-0-9', '1.4.0-0-8', '1.4.0-0-13', '1.4.0-0-10',
                 '1.4.0-0-1', '1.3.0-0-3']
 
 
-def test_build_key_compares_suffix_numerically():
-    """Build 13 liegt über Build 9, die Hauptversion zählt zuerst."""
-    assert server._build_key('1.4.0-0-13') > server._build_key('1.4.0-0-9')
-    assert server._build_key('1.5.0-0-0') > server._build_key('1.4.0-0-13')
-    assert server._build_key('1.4.0-0-13') > server._build_key('1.4.0')
+def test_release_key_order():
+    """Prerelease < Release < Builds (numerisch), die Hauptversion zählt zuerst."""
+    order = ['1.4.0-rc.2', '1.4.0-rc.10', '1.4.0', '1.4.0-0-9', '1.4.0-0-13',
+             '1.5.0-0-0', '10.0.0']
+    assert sorted(reversed(order), key=server._release_key) == order
+    assert server._release_key('2.0') == server._release_key('2.0.0')
+    for text in ('', None, 'kaputt', 'N/A'):
+        assert server._release_key(text) is None, text
+
+
+def test_is_current():
+    """Gleich oder neuer ist aktuell, nicht Vergleichbares nur bei Gleichheit."""
+    assert server._is_current('2.0.0', '1.9.0')
+    assert server._is_current('10.0.0', '9.0.0')
+    assert server._is_current('kaputt', 'kaputt')
+    assert not server._is_current('2.0.0-rc1', '2.0.0')
+    assert not server._is_current('1.4.0-0-9', '1.4.0-0-13')
+    assert not server._is_current('kaputt', '1.0.0')
 
 
 def test_fetch_single_module_build_suffix_uses_release_list():
@@ -1796,3 +1814,163 @@ def test_fetch_single_module_build_suffix_with_cap_fetches_release_list_once():
     assert result['allowedVersion'] == '1.3.0-0-3'
     assert result['status'] == 'capped'
     assert len(calls) == 2
+
+
+def test_fetch_single_module_installed_newer_is_current():
+    """Installierte Version neuer als die Forge: kein Update."""
+    get, _ = _forge_get('1.9.0')
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('puppetlabs-stdlib', '2.0.0')
+
+    assert result['status'] == 'current'
+    assert result['forgeVersion'] == '1.9.0'
+
+
+def test_github_release_tracked_newer_is_current():
+    """Getrackte Version neuer als die letzte Release: kein Update."""
+    with patch.object(server.requests.Session, 'get',
+                      return_value=_github_response('v7.0.1')):
+        result = server._fetch_single_github_release('voxpupuli/puppetboard', '7.0.2')
+
+    assert result['status'] == 'current'
+
+
+def test_fetch_single_module_capped_sees_newer_build():
+    """Neuere Build innerhalb der Deckelung ist ein Update, nicht 'capped'."""
+    cap = {'constraint': '< 1.5.0', 'constrainedBy': [], 'note': ''}
+    get, _ = _forge_get('1.6.0-0-1', DSC_RELEASES + ['1.6.0-0-1'])
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('dsc-auditpolicydsc', '1.4.0-0-9', cap)
+
+    assert result['allowedVersion'] == '1.4.0-0-13'
+    assert result['status'] == 'outdated'
+
+
+def test_fetch_single_module_capped_ignores_prereleases():
+    """Eine Prerelease innerhalb der Deckelung ist kein Upgrade-Pfad."""
+    get, _ = _forge_get('2.1.0', ['2.1.0', '1.3.0-rc.1', '1.2.3'])
+    with patch.object(server.requests.Session, 'get', side_effect=get):
+        result = server._fetch_single_module('puppetlabs-pwshlib', '1.2.3', PWSHLIB_CAP)
+
+    assert result['allowedVersion'] == '1.2.3'
+    assert result['status'] == 'capped'
+
+
+# ============================================================================
+# UNVOLLSTÄNDIGE ERGEBNISSE & REFRESH
+# ============================================================================
+
+def _all_data(*statuses, fetched_at='2026-01-02 03:04:05'):
+    return {'modules': [{'name': f'm{i}', 'status': st, 'deprecated': False}
+                        for i, st in enumerate(statuses)],
+            'fetched_at': fetched_at}
+
+
+def test_api_system_status_without_modules_is_warning(client):
+    """Kaputte versions.json: nichts geprüft ist nicht 'Alle Module aktuell'."""
+    with patch('builtins.open', side_effect=FileNotFoundError):
+        res = client.get('/api/system_status')
+
+    assert res.get_json()['puppet']['status'] == 'Warnung'
+
+
+def test_api_system_status_unknown_counts_as_failed(client):
+    """Ein Check ohne gelieferte Version ist nicht 'aktuell'."""
+    with patch.object(server, 'fetch_all_data', return_value=_all_data('current', 'unknown')):
+        res = client.get('/api/system_status')
+
+    assert res.get_json()['puppet'] == {
+        'status': 'Warnung', 'details': '1 Check fehlgeschlagen'}
+
+
+@pytest.mark.parametrize('path', ['/api/modules', '/api/system_status'])
+@pytest.mark.parametrize('statuses', [(), ('current', 'error'), ('unknown',)])
+def test_degraded_responses_are_cached_briefly(client, path, statuses):
+    """Unvollständige Ergebnisse bleiben höchstens 1 Minute am Edge."""
+    with patch.object(server, 'fetch_all_data', return_value=_all_data(*statuses)):
+        res = client.get(path)
+
+    cc = res.headers['Cache-Control']
+    assert 's-maxage=60' in cc
+    assert 'stale-while-revalidate' not in cc
+
+
+def test_cache_ttl_shorter_for_degraded_data():
+    """Fehlerhafte Ergebnisse werden nach 1 Minute neu geholt, gute nach 5."""
+    for statuses, age, expected_calls in ((('current',), 61, 1), (('error',), 61, 2),
+                                          (('error',), 59, 1), (('current',), 301, 2)):
+        server.cache.clear()
+        with patch.object(server, '_fetch_all_data_uncached',
+                          return_value=_all_data(*statuses)) as fetch, \
+             patch.object(server.time, 'monotonic', return_value=1000) as clock:
+            server.fetch_all_data()
+            clock.return_value += age
+            server.fetch_all_data()
+        assert fetch.call_count == expected_calls, (statuses, age)
+
+
+def test_refresh_bypasses_caches_with_minimum_age(client):
+    """?refresh=1 holt neu, aber höchstens einmal pro Minute, und wird
+    nirgends gespeichert."""
+    with patch.object(server, '_fetch_all_data_uncached',
+                      return_value=_all_data('current')) as fetch, \
+         patch.object(server.time, 'monotonic', return_value=1000) as clock:
+        client.get('/api/modules')
+        clock.return_value += 59
+        client.get('/api/modules?refresh=1')
+        assert fetch.call_count == 1
+        clock.return_value += 2
+        client.get('/api/modules')
+        assert fetch.call_count == 1
+        res = client.get('/api/modules?refresh=1')
+        assert fetch.call_count == 2
+
+    assert res.headers['Cache-Control'] == 'no-store'
+
+
+def test_refresh_error_is_not_cached(client):
+    """Schlägt der Refresh fehl, kommt 500 ohne Edge-Caching."""
+    with patch.object(server, 'fetch_all_data', side_effect=Exception('x')):
+        res = client.get('/api/modules?refresh=1')
+    assert res.status_code == 500
+    assert 's-maxage' not in res.headers.get('Cache-Control', '')
+
+
+def test_fetched_at_header_and_etag(client):
+    """X-Fetched-At nennt den Datenstand. Neuer Stand -> neuer ETag, auch bei
+    gleichen Daten: die Vercel-Edge lässt den Header im 304 weg."""
+    with patch.object(server, 'fetch_all_data', return_value=_all_data('current')):
+        first = client.get('/api/modules')
+        again = client.get('/api/modules', headers={'If-None-Match': first.headers['ETag']})
+    later = _all_data('current', fetched_at='2026-01-02 03:09:05')
+    with patch.object(server, 'fetch_all_data', return_value=later):
+        second = client.get('/api/modules', headers={'If-None-Match': first.headers['ETag']})
+
+    assert first.headers['X-Fetched-At'] == '2026-01-02 03:04:05'
+    assert again.status_code == 304
+    assert second.status_code == 200
+    assert second.headers['X-Fetched-At'] == '2026-01-02 03:09:05'
+
+
+def _css_vars(css, selector):
+    block = css.split(selector + ' {', 1)[1].split('}', 1)[0]
+    return dict(re.findall(r'--([a-z-]+):\s*(#[0-9a-f]{6})', block))
+
+
+def _contrast(a, b):
+    def luminance(color):
+        rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    high, low = sorted((luminance(a), luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+@pytest.mark.parametrize('selector', [':root', '.dark'])
+def test_css_contrast_meets_wcag_aa(selector):
+    """Text auf Buttons und Flächen erreicht in beiden Themes 4.5:1."""
+    with open('public/styles/shared.css', encoding='utf-8') as f:
+        colors = _css_vars(f.read(), selector)
+    for fg, bg in (('on-primary', 'primary'), ('text-muted', 'bg'),
+                   ('text-muted', 'bg-secondary'), ('text', 'bg')):
+        assert _contrast(colors[fg], colors[bg]) >= 4.5, (selector, fg, bg)
