@@ -56,15 +56,24 @@ function compareText(a, b) {
     return _collator ? _collator.compare(a, b) : a.localeCompare(b);
 }
 
-// "Aktualisiert"-Anzeige: frisch = Text, aus Cache = pulsierender Indikator
-function renderUpdatedAt(el, isFresh, text) {
+// Zeitpunkt in lokaler Zeit, das Datum nur wenn es nicht heute ist
+function formatTimestamp(ms) {
+    var date = new Date(ms);
+    var time = date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr';
+    if (date.toDateString() === new Date().toDateString()) return time;
+    return date.toLocaleDateString('de-DE') + ', ' + time;
+}
+
+// "Aktualisiert"-Anzeige: Stand der Daten, mit pulsierendem Punkt solange im
+// Hintergrund neu geladen wird
+function renderUpdatedAt(el, isFresh, fetchedAt) {
     if (!el) return;
-    if (isFresh) {
-        el.textContent = 'Aktualisiert: ' + text;
-    } else {
-        el.innerHTML = '<span class="stale-indicator"><span class="stale-dot"></span>' +
-            escapeHtml(text) + '</span>';
-    }
+    el.textContent = 'Aktualisiert: ' + formatTimestamp(fetchedAt);
+    if (isFresh) return;
+    var dot = document.createElement('span');
+    dot.className = 'stale-dot';
+    el.textContent += ', wird neu geladen';
+    el.insertBefore(dot, el.firstChild);
 }
 
 function renderUpdateError(el, e) {
@@ -167,7 +176,7 @@ function fetchSWR(url, onData, onError, onLoading, opts) {
 
     // Sofort gecachte Daten anzeigen. Als "frisch" nur, wenn danach kein
     // Request mehr folgt - sonst bliebe "wird aktualisiert" stehen, obwohl
-    // nichts mehr lädt (z.B. nach dem Prefetch vom Dashboard).
+    // nichts mehr lädt (z.B. beim Wechsel vom Dashboard zur Modulseite).
     if (hadCache) {
         try {
             onData(cached.data, !revalidate, cached.fetchedAt || cached.timestamp);
@@ -232,25 +241,6 @@ function fetchDeduped(url) {
     });
     _pendingRequests[url] = promise;
     return promise;
-}
-
-// Prefetch für nächste Seite: füllt den SWR-Cache, damit die Unterseite
-// beim Aufruf sofort Daten hat. Läuft nur, wenn der Cache fehlt/veraltet ist.
-function prefetchData(urls) {
-    var run = function() {
-        urls.forEach(function(url) {
-            var cached = _getCache(url);
-            if (cached && cached.data && !_isCacheStale(cached)) return;
-            fetchDeduped(url).then(function(res) {
-                _storeNewest(url, res);
-            }, function() { /* Prefetch-Fehler ignorieren */ });
-        });
-    };
-    if (!window.requestIdleCallback) {
-        setTimeout(run, 1000);
-        return;
-    }
-    window.requestIdleCallback(run, { timeout: 3000 });
 }
 
 // ============================================================================

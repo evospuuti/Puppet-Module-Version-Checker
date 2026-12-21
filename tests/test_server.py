@@ -1122,6 +1122,38 @@ def test_js_files_have_cache_headers(client):
     assert 'max-age' in res.headers.get('Cache-Control', '')
 
 
+def test_font_is_served_and_cached(client):
+    """Die in CSS und HTML referenzierte Schrift kommt lokal und auf Vercel an."""
+    font = '/fonts/atkinson-hyperlegible-next.woff2'
+    res = client.get(font)
+    assert res.status_code == 200
+    assert res.data[:4] == b'wOF2'
+    assert '86400' in res.headers.get('Cache-Control', '')
+
+    assert font in client.get('/styles/shared.css').get_data(as_text=True)
+    for page in ('/', '/puppet.html'):
+        assert f'rel="preload" href="{font}"' in client.get(page).get_data(as_text=True)
+
+    # Auf Vercel liefert Flask keine statischen Dateien: ohne Route -> 404
+    with open('vercel.json', encoding='utf-8') as f:
+        routes = json.load(f)['routes']
+    route = next(r for r in routes if re.fullmatch(r['src'], font))
+    path = re.sub(r'\$1', re.fullmatch(route['src'], font).group(1), route['dest'])
+    assert os.path.isfile(path)
+    assert '86400' in route['headers']['Cache-Control']
+
+
+def test_pages_use_one_asset_version(client):
+    """Alle Assets tragen dieselbe ?v=N, sonst mischen Browser alte und neue."""
+    versions = set()
+    for page in ('/', '/puppet.html'):
+        html = client.get(page).get_data(as_text=True)
+        assets = re.findall(r'"/(?:scripts|styles)/[^"]+"', html)
+        assert any('/modules.js' in a for a in assets)
+        versions.update(re.search(r'\?v=(\d+)"$', a).group(1) for a in assets)
+    assert len(versions) == 1
+
+
 def test_static_cache_is_one_day(client):
     """Statische Dateien cachen für 1 Tag (86400s)."""
     res = client.get('/styles/shared.css')
@@ -1971,6 +2003,8 @@ def test_css_contrast_meets_wcag_aa(selector):
     """Text auf Buttons und Flächen erreicht in beiden Themes 4.5:1."""
     with open('public/styles/shared.css', encoding='utf-8') as f:
         colors = _css_vars(f.read(), selector)
-    for fg, bg in (('on-primary', 'primary'), ('text-muted', 'bg'),
-                   ('text-muted', 'bg-secondary'), ('text', 'bg')):
+    for fg, bg in (('on-primary', 'primary'), ('danger', 'surface'), ('danger', 'bg'),
+                   ('text', 'bg'), ('text', 'surface'),
+                   ('text-muted', 'bg'), ('text-muted', 'surface'),
+                   ('primary', 'bg'), ('primary', 'surface')):
         assert _contrast(colors[fg], colors[bg]) >= 4.5, (selector, fg, bg)

@@ -8,6 +8,9 @@ Kleines Dashboard, das getrackte Versionen gegen ihre Upstream-Quellen prüft:
 Backend: Flask (`server.py`), Frontend: statisches HTML/Vanilla-JS unter
 `public/`. Deployment läuft auf Vercel (`vercel.json`).
 
+Eine Leiste zeigt pro Modul ein Segment, nach Status gruppiert. „Major-Update“
+heißt: Die erste Stelle der Version ändert sich.
+
 ## Lokale Entwicklung
 
 ```bash
@@ -30,7 +33,7 @@ gefälschter Header hebelt es nicht aus.
 ```bash
 pip install pytest
 pytest tests/
-node --test tests/frontend.test.js   # Cache-Logik im Frontend, ohne npm-Pakete
+node --test tests/frontend.test.js   # Frontend-Logik, ohne npm-Pakete
 ```
 
 Beides läuft per GitHub Actions bei jedem Pull Request und auf `main`.
@@ -79,7 +82,7 @@ laufen auf HTTP 403. Ein Fine-grained Token ohne Berechtigungen reicht
 |---|---|
 | `GET /api/modules` | Puppet Module + GitHub Releases mit Forge-/Release-Vergleich |
 | `GET /api/modules?refresh=1` | Wie oben, aber am Edge-Cache vorbei und höchstens 1 Minute alt |
-| `GET /api/system_status` | Zusammenfassung für das Dashboard (deprecated, fehlgeschlagene Checks oder gar keine Module → `Warnung`, nur Updates → `Info`, nur gedeckelte Module → `OK`) |
+| `GET /api/system_status` | Zusammenfassung, z.B. für Monitoring (deprecated, fehlgeschlagene Checks oder gar keine Module → `Warnung`, nur Updates → `Info`, nur gedeckelte Module → `OK`) |
 | `GET /api/versions` | Rohdaten aus `versions.json` |
 
 ### Caching
@@ -101,3 +104,12 @@ Antworten tragen einen ETag, ein Conditional GET mit passendem
 
 „Aktualisieren“ im Frontend nutzt `?refresh=1`. Die vorhandenen Daten bleiben
 dabei sichtbar.
+
+Bei Änderungen an CSS oder JS die `?v=N` in beiden HTML-Dateien erhöhen, sonst
+liefern Browser und Edge bis zu einem Tag die alte Datei.
+
+## Schrift
+
+[Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) liegt
+unter `public/fonts/` und steht unter der SIL Open Font License (`OFL.txt`).
+

@@ -27,9 +27,8 @@ function fetchModules(force) {
                 return m;
             });
             renderTable();
-            updateStats();
-            renderUpdatedAt(ts, isFresh,
-                isFresh ? new Date(fetchedAt).toLocaleTimeString('de-DE') : 'wird aktualisiert');
+            renderOverview(modules);
+            renderUpdatedAt(ts, isFresh, fetchedAt);
         },
         // onError
         function(e, hadCache) {
@@ -70,7 +69,8 @@ function renderTable() {
 
     filtered.sort(function(a, b) {
         var cmp;
-        if (sortColumn === 'status') cmp = getSortOrder(a) - getSortOrder(b);
+        // Wie die Leiste: was Aufmerksamkeit braucht, zuerst
+        if (sortColumn === 'status') cmp = KINDS.indexOf(moduleKind(a)) - KINDS.indexOf(moduleKind(b));
         else if (sortColumn === 'tracked') cmp = compareText(a.serverVersion, b.serverVersion);
         else if (sortColumn === 'forge') cmp = compareText(a.forgeVersion, b.forgeVersion);
         else cmp = compareText(a.name, b.name);
@@ -86,13 +86,16 @@ function renderTable() {
     var fragment = document.createDocumentFragment();
     for (var i = 0; i < filtered.length; i++) {
         var m = filtered[i];
+        // role: auf Mobile ordnet CSS die Zellen als Grid an, dabei verlieren
+        // Tabellenelemente in manchen Browsern ihre Semantik
         var tr = document.createElement('tr');
+        tr.setAttribute('role', 'row');
         tr.innerHTML =
-            '<td><strong>' + escapeHtml(m.name) + '</strong>' + buildCapInfo(m) + '</td>' +
-            '<td><code>' + escapeHtml(m.serverVersion) + '</code></td>' +
-            '<td><code>' + escapeHtml(m.forgeVersion) + '</code></td>' +
-            '<td><span class="badge ' + getBadgeClass(m) + '">' + getStatusText(m) + '</span></td>' +
-            '<td><a href="' + escapeHtml(m.url) + '" target="_blank" rel="noopener noreferrer">' + (m.url.indexOf('github.com') !== -1 ? 'GitHub' : 'Forge') + '</a></td>';
+            '<td role="cell" class="c-name"><span class="module-name">' + escapeHtml(m.name) + '</span>' + buildCapInfo(m) + '</td>' +
+            '<td role="cell" class="c-installed">' + escapeHtml(m.serverVersion) + '</td>' +
+            '<td role="cell" class="c-latest">' + buildLatest(m) + '</td>' +
+            '<td role="cell" class="c-status"><span class="status kind-' + moduleKind(m) + '">' + moduleStatusText(m) + '</span></td>' +
+            '<td role="cell" class="c-source"><a href="' + escapeHtml(m.url) + '" target="_blank" rel="noopener noreferrer">' + (m.url.indexOf('github.com') !== -1 ? 'GitHub' : 'Forge') + '</a></td>';
         fragment.appendChild(tr);
     }
     var table = document.getElementById('moduleTable');
@@ -104,45 +107,26 @@ function renderTable() {
     table.appendChild(fragment);
 }
 
+// Den Pfeil zeichnet CSS anhand von aria-sort
 function updateSortHeaders() {
     var headers = document.querySelectorAll('th[data-sort]');
     for (var i = 0; i < headers.length; i++) {
-        var th = headers[i];
-        var col = th.getAttribute('data-sort');
-        var base = th.getAttribute('data-label');
-        if (col === sortColumn) {
-            th.textContent = base + (sortAsc ? ' ▲' : ' ▼');
-            th.setAttribute('aria-sort', sortAsc ? 'ascending' : 'descending');
+        if (headers[i].getAttribute('data-sort') === sortColumn) {
+            headers[i].setAttribute('aria-sort', sortAsc ? 'ascending' : 'descending');
         } else {
-            th.textContent = base;
-            th.removeAttribute('aria-sort');
+            headers[i].removeAttribute('aria-sort');
         }
     }
 }
 
-function getSortOrder(m) {
-    if (m.deprecated) return 4;
-    if (m.status === 'outdated') return 2;
-    if (m.status === 'capped') return 1;
-    if (m.status === 'current') return 0;
-    return 3; // error, unknown
-}
-
-function updateStats() {
-    var current = 0, outdated = 0, capped = 0, errors = 0;
-    for (var i = 0; i < modules.length; i++) {
-        // Deprecated zuerst: wie Badge und Sortierung, sonst zählt ein
-        // deprecated Modul mit aktueller Version als "Aktuell"
-        if (modules[i].deprecated) errors++;
-        else if (modules[i].status === 'current') current++;
-        else if (modules[i].status === 'outdated') outdated++;
-        else if (modules[i].status === 'capped') capped++;
-        else errors++; // 'unknown': Check ohne Ergebnis, Badge zeigt "Fehler"
+// Neueste Version; bei einem Update ist der geänderte Teil hervorgehoben
+function buildLatest(m) {
+    if (m.status !== 'outdated' && m.status !== 'current' && m.status !== 'capped') {
+        return '<span class="text-muted">' + escapeHtml(m.error || 'Keine Version geliefert') + '</span>';
     }
-    document.getElementById('currentCount').textContent = current;
-    document.getElementById('outdatedCount').textContent = outdated;
-    document.getElementById('cappedCount').textContent = capped;
-    document.getElementById('errorCount').textContent = errors;
+    if (m.status !== 'outdated') return escapeHtml(m.forgeVersion);
+    var v = splitVersion(m.serverVersion, m.forgeVersion);
+    return escapeHtml(v.same) + '<strong>' + escapeHtml(v.changed) + '</strong>';
 }
 
 // Unter dem Modulnamen: erlaubter Bereich, wer deckelt und warum
@@ -150,28 +134,12 @@ function buildCapInfo(m) {
     if (!m.constraint && !(m.constrainedBy && m.constrainedBy.length) && !m.note) return '';
     var lines = [];
     if (m.constraint) {
-        lines.push('erlaubt: <code>' + escapeHtml(m.constraint) + '</code>' +
-            (m.allowedVersion ? ', höchste: <code>' + escapeHtml(m.allowedVersion) + '</code>' : ''));
+        lines.push('Erlaubt ' + escapeHtml(m.constraint) +
+            (m.allowedVersion ? ', höchste Version ' + escapeHtml(m.allowedVersion) : ''));
     }
     if (m.constrainedBy && m.constrainedBy.length) {
-        lines.push('gedeckelt durch: ' + escapeHtml(m.constrainedBy.join(' · ')));
+        lines.push('Gedeckelt durch ' + escapeHtml(m.constrainedBy.join(', ')));
     }
     if (m.note) lines.push(escapeHtml(m.note));
-    return '<div class="cap-info text-muted text-small">' + lines.join('<br>') + '</div>';
-}
-
-function getBadgeClass(m) {
-    if (m.deprecated) return 'badge-danger';
-    if (m.status === 'current') return 'badge-success';
-    if (m.status === 'outdated') return 'badge-warning';
-    if (m.status === 'capped') return 'badge-info';
-    return 'badge-danger';
-}
-
-function getStatusText(m) {
-    if (m.deprecated) return 'Deprecated';
-    if (m.status === 'current') return 'Aktuell';
-    if (m.status === 'outdated') return 'Update';
-    if (m.status === 'capped') return 'Gedeckelt';
-    return 'Fehler';
+    return '<div class="cap-info">' + lines.join('<br>') + '</div>';
 }

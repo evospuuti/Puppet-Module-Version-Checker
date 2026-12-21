@@ -101,7 +101,7 @@ def add_security_headers(response):
     response.headers.update(_SECURITY_HEADERS)
 
     # Cache-Header für statische Dateien
-    if request.path.startswith('/styles/') or request.path.startswith('/scripts/'):
+    if request.path.startswith(('/styles/', '/scripts/', '/fonts/')):
         response.headers['Cache-Control'] = 'public, max-age=86400'
 
     # CDN-Caching für API-Antworten: Browser cacht nicht (max-age=0), aber die
@@ -679,7 +679,7 @@ def serve_favicon():
     """Serve favicon (SVG inline)."""
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-        '<rect width="32" height="32" rx="6" fill="#0066cc"/>'
+        '<rect width="32" height="32" rx="6" fill="#0b5f73"/>'
         '<text x="16" y="23" font-size="20" text-anchor="middle" fill="white" '
         'font-family="sans-serif" font-weight="bold">V</text>'
         '</svg>'
