@@ -4,9 +4,10 @@
     --bg: #ffffff;
     --bg-secondary: #f8f9fa;
     --text: #1a1a2e;
-    --text-muted: #6c757d;
+    --text-muted: #636b73; /* >= 4.5:1 auch auf --bg-secondary */
     --border: #e9ecef;
     --primary: #0066cc;
+    --on-primary: #ffffff;
     /* Dunklere Töne im Light-Mode: Kontrast >= 4.5:1 (WCAG AA) auf Weiß
        und auf den Badge-Hintergründen; #ffc107 auf Weiß lag bei 1.6:1 */
     --success: #1e7e34;
@@ -22,6 +23,7 @@
     --text-muted: #adb5bd;
     --border: #2d3748;
     --primary: #4dabf7;
+    --on-primary: #1a1a2e; /* Weiß auf dem hellen Blau: nur 2.5:1 */
     --success: #51cf66;
     --warning: #fcc419;
     --danger: #ff6b6b;
@@ -48,7 +50,7 @@
     z-index: 200;
     padding: 0.5rem 1rem;
     background: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
     border-radius: 0 0 6px 0;
 }
 
@@ -270,7 +272,7 @@ tbody tr:hover {
 
 .btn-primary {
     background: var(--primary);
-    color: white;
+    color: var(--on-primary);
 }
 
 .btn-primary:hover {

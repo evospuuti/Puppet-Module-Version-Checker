@@ -112,15 +112,24 @@ function _getCache(url) {
     }
 }
 
-function _setCache(url, data) {
+function _dropCache(url) {
+    try { localStorage.removeItem(_getCacheKey(url)); } catch (e) {}
+}
+
+// Speichert eine Antwort und gibt den gültigen Eintrag zurück. Ein bereits
+// vorhandener neuerer Datenstand gewinnt: nach einem manuellen Refresh
+// (geht am Edge-Cache vorbei) liefert die Edge noch bis zu ~15 Minuten
+// ältere Daten.
+function _storeNewest(url, res) {
+    var old = _getCache(url);
+    if (old && old.data && old.fetchedAt > res.fetchedAt) return old;
+    var entry = { data: res.data, fetchedAt: res.fetchedAt, timestamp: Date.now() };
     try {
-        localStorage.setItem(_getCacheKey(url), JSON.stringify({
-            data: data,
-            timestamp: Date.now()
-        }));
+        localStorage.setItem(_getCacheKey(url), JSON.stringify(entry));
     } catch (e) {
         // localStorage voll oder nicht verfügbar - ignorieren
     }
+    return entry;
 }
 
 function _isCacheStale(entry) {
@@ -130,22 +139,23 @@ function _isCacheStale(entry) {
 
 /**
  * Stale-While-Revalidate Fetch:
- * 1. Cache frisch (und kein force): onData(cachedData, true, cacheZeit),
+ * 1. Cache frisch (und kein force): onData(cachedData, true, stand),
  *    kein Request
- * 2. Cache veraltet: sofort onData(cachedData, false, cacheZeit), im
- *    Hintergrund frische Daten holen -> onData(freshData, true, jetzt)
- * 3. Kein Cache: onLoading() -> fetch -> onData(freshData, true, jetzt)
+ * 2. Cache veraltet: sofort onData(cachedData, false, stand), im
+ *    Hintergrund frische Daten holen -> onData(freshData, true, stand)
+ * 3. Kein Cache: onLoading() -> fetch -> onData(freshData, true, stand)
  *
  * @param {string} url - API-Endpoint
  * @param {function} onData - Callback(data, isFresh, fetchedAtMs) bei Daten;
  *        isFresh=false heißt: Daten stammen aus dem Cache und werden gerade
- *        revalidiert
- * @param {function} onError - Callback(error, hadCache) bei Fehler; wird nur
- *        aufgerufen wenn kein Cache angezeigt wird oder force gesetzt ist
+ *        revalidiert. fetchedAtMs ist der Zeitpunkt des Upstream-Abrufs auf
+ *        dem Server, nicht der des Requests
+ * @param {function} onError - Callback(error, hadCache) bei Fehler;
+ *        hadCache=true heißt: alte Daten werden noch angezeigt
  * @param {function} onLoading - Callback() wenn kein Cache und geladen wird
- * @param {object} [opts] - { force: true } erzwingt die Revalidierung auch
- *        bei frischem Cache (manueller Refresh); die alten Daten bleiben
- *        dabei sichtbar, es gibt keinen Skeleton-Flash
+ * @param {object} [opts] - { force: true } holt auch bei frischem Cache neu
+ *        und umgeht den Edge-Cache (manueller Refresh); die alten Daten
+ *        bleiben dabei sichtbar, es gibt keinen Skeleton-Flash
  * @returns {Promise} löst auf, sobald die Revalidierung abgeschlossen ist
  *        (auch im Fehlerfall - Fehler laufen über onError)
  */
@@ -159,7 +169,17 @@ function fetchSWR(url, onData, onError, onLoading, opts) {
     // Request mehr folgt - sonst bliebe "wird aktualisiert" stehen, obwohl
     // nichts mehr lädt (z.B. nach dem Prefetch vom Dashboard).
     if (hadCache) {
-        onData(cached.data, !revalidate, cached.timestamp);
+        try {
+            onData(cached.data, !revalidate, cached.fetchedAt || cached.timestamp);
+        } catch (e) {
+            // Eintrag passt nicht zum Code (z.B. nach einem Update mit
+            // anderem Datenformat): verwerfen und neu laden. Ungefangen
+            // bliebe die Seite bei jedem Aufruf an dieser Stelle hängen.
+            console.error(e);
+            _dropCache(url);
+            hadCache = false;
+            revalidate = true;
+        }
     }
 
     if (!revalidate) {
@@ -172,14 +192,12 @@ function fetchSWR(url, onData, onError, onLoading, opts) {
     }
 
     // Im Hintergrund frische Daten holen (revalidate)
-    return fetchDeduped(url).then(function(data) {
-        _setCache(url, data);
-        onData(data, true, Date.now());
-        return data;
-    }, function(err) {
-        // Bei vorhandenem Cache bleiben die alten Daten stehen; nur bei
-        // manuellem Refresh wird der Fehler trotzdem gemeldet
-        if (!hadCache || force) onError(err, hadCache);
+    return fetchDeduped(force ? url + '?refresh=1' : url).then(function(res) {
+        var entry = _storeNewest(url, res);
+        onData(entry.data, true, entry.fetchedAt);
+        return entry.data;
+    }).catch(function(err) {
+        onError(err, hadCache);
         return null;
     });
 }
@@ -188,6 +206,14 @@ function fetchSWR(url, onData, onError, onLoading, opts) {
 // REQUEST DEDUPLICATION
 // ============================================================================
 
+// "2026-01-02 03:04:05" (UTC, Header X-Fetched-At) -> Millisekunden.
+// Ohne oder mit unlesbarem Header: jetzt.
+function _parseFetchedAt(value) {
+    var ms = value ? Date.parse(value.replace(' ', 'T') + 'Z') : NaN;
+    return isNaN(ms) ? Date.now() : ms;
+}
+
+// Löst auf mit { data, fetchedAt }
 var _pendingRequests = {};
 function fetchDeduped(url) {
     if (_pendingRequests[url]) {
@@ -196,7 +222,10 @@ function fetchDeduped(url) {
     var promise = fetch(url, { headers: { 'Accept': 'application/json' } }).then(function(res) {
         delete _pendingRequests[url];
         if (!res.ok) throw new Error('Server antwortet nicht (' + res.status + ')');
-        return res.json();
+        var fetchedAt = _parseFetchedAt(res.headers.get('X-Fetched-At'));
+        return res.json().then(function(data) {
+            return { data: data, fetchedAt: fetchedAt };
+        });
     }).catch(function(err) {
         delete _pendingRequests[url];
         throw err;
@@ -212,8 +241,8 @@ function prefetchData(urls) {
         urls.forEach(function(url) {
             var cached = _getCache(url);
             if (cached && cached.data && !_isCacheStale(cached)) return;
-            fetchDeduped(url).then(function(data) {
-                _setCache(url, data);
+            fetchDeduped(url).then(function(res) {
+                _storeNewest(url, res);
             }, function() { /* Prefetch-Fehler ignorieren */ });
         });
     };
